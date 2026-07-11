@@ -1,0 +1,58 @@
+@startuml Send OTP Sequence
+title Send OTP - Sequence Diagram
+
+actor Client
+participant "Auth Controller" as AC
+participant "RedisRateLimiter" as RRL
+participant "SendOtpUseCase" as SU
+participant "IdentityRepository" as IR
+participant "OtpRedisRepository" as ORR
+participant "NotificationClient" as NC
+database PostgreSQL
+database Redis
+participant "Notification Service" as NS
+
+Client -> AC: POST /api/v1/auth/otp/send\n{phoneNumber}
+AC -> AC: PhoneNumber.normalize()
+
+== Rate Limiting ==
+AC -> RRL: isAllowed("otp:send:minute", phone, 1, 60s)
+RRL -> Redis: INCR ratelimit:otp:send:minute:{phone}
+Redis --> RRL: count
+alt count > 1
+    RRL --> AC: false
+    AC --> Client: 429 Rate Limit Exceeded
+end
+
+AC -> RRL: isAllowed("otp:send:daily", phone, 20, 1d)
+RRL -> Redis: INCR ratelimit:otp:send:daily:{phone}
+Redis --> RRL: count
+alt count > 20
+    RRL --> AC: false
+    AC --> Client: 429 Daily limit exceeded
+end
+
+== Generate & Store OTP ==
+AC -> SU: sendOtp(phoneNumber, ipAddress)
+SU -> IR: findByPhoneNumber(phoneNumber)
+IR -> PostgreSQL: SELECT
+alt identity not found
+    SU -> IR: save(new Identity)
+    IR -> PostgreSQL: INSERT
+end
+
+SU -> SU: generateOtp() -> "123456"
+SU -> ORR: create(phone, hashedOtp)
+ORR -> ORR: OtpChallenge.hash(otp) -> SHA-256
+ORR -> Redis: SET otp:{phone} TTL=300s
+Redis --> ORR: OK
+
+== Send SMS ==
+SU -> NC: send(NotificationRequest)
+NC -> NS: Publish "OTPRequested" event\n(via Kafka in production)
+NS --> NC: OK
+NC --> SU: NotificationResult.ok
+SU --> AC: void
+AC --> Client: 200 { message, retryAfter }
+
+@enduml

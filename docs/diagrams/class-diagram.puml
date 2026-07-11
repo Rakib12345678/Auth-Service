@@ -1,0 +1,199 @@
+@startuml Auth Service Class Diagram
+title Auth Service - Hexagonal Architecture Class Diagram
+
+' ===================== PACKAGES =====================
+
+package "Presentation Layer" as PL #LightBlue {
+    package auth.presentation {
+        class AuthController {
+            + sendOtp(request)
+            + verifyOtp(request)
+        }
+        class SendOtpRequest {
+            + String phoneNumber
+        }
+        class VerifyOtpRequest {
+            + String phoneNumber
+            + String otp
+            + String deviceInfo
+        }
+        class TokenResponse {
+            + String accessToken
+            + String refreshToken
+            + String tokenType
+            + long expiresIn
+        }
+    }
+}
+
+package "Application Layer" as AL #LightGreen {
+    package auth.application.usecase {
+        class SendOtpUseCase {
+            + sendOtp(phone, ip)
+        }
+        class VerifyOtpUseCase {
+            + verifyOtp(phone, otp, device, ip, ua): TokenPair
+        }
+    }
+    package auth.application.port.inbound <<Port>> {
+        interface AuthenticationMethod {
+            + methodName(): String
+            + authenticate(req): TokenPair
+            + supports(req): boolean
+            + priority(): int
+        }
+        class AuthenticationMethodFactory {
+            + resolve(req): AuthenticationMethod
+        }
+        record AuthenticationRequest {
+            authMethod, phoneNumber, otp...
+        }
+    }
+    package notification.application.port <<Port>> {
+        interface NotificationClient {
+            + send(req): NotificationResult
+        }
+    }
+    package user.application.port <<Port>> {
+        interface UserClient {
+            + findByIdentityId(id): Optional
+            + findByPhoneNumber(phone): Optional
+        }
+    }
+}
+
+package "Domain Layer" as DL #LightYellow {
+    package auth.domain.model {
+        class Identity <<AggregateRoot>> {
+            UUID id
+            String phoneNumber
+            boolean phoneVerified
+            IdentityStatus status
+            + markPhoneVerified()
+            + recordLogin(ip)
+            + block() / activate()
+        }
+        enum IdentityStatus { ACTIVE, BLOCKED, SUSPENDED, DELETED }
+    }
+    package token.domain.model {
+        class RefreshToken <<Entity>> {
+            UUID id
+            UUID identityId
+            String tokenHash
+            UUID familyId
+            boolean revoked
+            + revoke(reason)
+            + isActive(): boolean
+        }
+        record TokenPair <<ValueObject>> {
+            accessToken, refreshToken, tokenType, expiresIn
+        }
+    }
+    package otp.domain.model {
+        class OtpChallenge <<ValueObject>> {
+            String phoneNumber
+            String hashedOtp
+            int attempts
+            + isExpired(): boolean
+            + hasExceededAttempts(n): boolean
+            + matches(otp, hasher): boolean
+            + incrementAttempts(): OtpChallenge
+        }
+        class OtpHasher <<Domain Service>> {
+            + hash(otp): String
+            + matches(raw, hashed): boolean
+        }
+    }
+    package shared.domain.valueobject {
+        record PhoneNumber <<ValueObject>> {
+            String value
+        }
+    }
+    package shared.domain.event {
+        interface DomainEvent
+        class OtpRequestedEvent
+        class OtpVerifiedEvent
+        class UserRegisteredEvent
+        class LoginSuccessEvent
+        class LoginFailedEvent
+    }
+}
+
+package "Infrastructure Layer" as IL #LightPink {
+    package auth.infrastructure.adapter {
+        class PhoneOtpAuthMethod <<Strategy>> {
+            + methodName(): "PHONE_OTP"
+            + priority(): 10
+            + authenticate(req): TokenPair
+        }
+    }
+    package token.infrastructure.jwt {
+        class JwtProvider {
+            + generateAccessToken(id, phone): String
+            + generateRefreshToken(): String
+            + parseToken(token): Claims
+            + isValid(token): boolean
+        }
+    }
+    package otp.infrastructure.redis {
+        class OtpRedisRepository {
+            + save(challenge)
+            + findByPhoneNumber(phone): Optional
+            + update(challenge)
+            + delete(phone)
+        }
+    }
+    package ratelimit.infrastructure.redis {
+        class RedisRateLimiter {
+            + isAllowed(prefix, key, limit, window): boolean
+            + getCurrentCount(prefix, key): long
+            + reset(prefix, key)
+        }
+    }
+    package notification.infrastructure.adapter {
+        class DummyNotificationAdapter
+    }
+    package user.infrastructure.adapter {
+        class DummyUserAdapter
+    }
+    package shared.infrastructure {
+        class SecurityConfig
+        class RedisConfig
+        class JpaConfig
+        class AuthProperties
+        class GlobalExceptionHandler
+    }
+}
+
+' ===================== RELATIONSHIPS =====================
+
+AC -down-> SU: uses
+AC -down-> VU: uses
+SU -down-> IR
+SU -down-> ORR
+SU -down-> NC
+VU -down-> IR
+VU -down-> ORR
+VU -down-> JP
+VU -down-> RTR
+
+AU -down-> JP
+AU -down-> RTR
+AU -down-> IR
+AU -down-> ORR
+
+AF -left-> AM: <<creates>>
+
+PD -down-> NC: <<implements>>
+UD -down-> UC: <<implements>>
+
+NC -left-> NC_Interface
+UC -left-> UC_Interface
+
+NC_Interface -left-> AM
+UC_Interface -left-> AU
+
+AM -down-> TP
+AM -down-> RT
+
+@enduml

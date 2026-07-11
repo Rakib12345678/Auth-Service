@@ -1,0 +1,76 @@
+@startuml Verify OTP Sequence
+title Verify OTP - Sequence Diagram
+
+actor Client
+participant "Auth Controller" as AC
+participant "RedisRateLimiter" as RRL
+participant "VerifyOtpUseCase" as VU
+participant "IdentityRepository" as IR
+participant "OtpRedisRepository" as ORR
+participant "JwtProvider" as JP
+participant "RefreshTokenRepository" as RTR
+database PostgreSQL
+database Redis
+
+Client -> AC: POST /api/v1/auth/otp/verify\n{phoneNumber, otp, deviceInfo}
+
+== Rate Limiting ==
+AC -> RRL: isAllowed("otp:verify", phone, 3, 5min)
+RRL -> Redis: INCR
+alt limit exceeded
+    AC --> Client: 429 Too many attempts
+end
+
+== Validate OTP ==
+AC -> VU: verifyOtp(phone, otp, deviceInfo, ip, ua)
+VU -> IR: findByPhoneNumber(phone)
+IR -> PostgreSQL: SELECT
+alt not found
+    VU --> AC: AUTH_ERROR: ACCOUNT_NOT_FOUND
+end
+alt blocked
+    VU --> AC: AUTH_ERROR: ACCOUNT_BLOCKED
+end
+
+VU -> ORR: findByPhoneNumber(phone)
+ORR -> Redis: GET otp:{phone}
+alt not found
+    VU --> AC: AUTH_ERROR: OTP_NOT_FOUND
+end
+alt expired
+    ORR -> Redis: DELETE otp:{phone}
+    VU --> AC: AUTH_ERROR: OTP_EXPIRED
+end
+alt attempts > 3
+    ORR -> Redis: DELETE otp:{phone}
+    VU --> AC: AUTH_ERROR: OTP_ATTEMPTS_EXCEEDED
+end
+
+VU -> ORR: challenge.matches(rawOtp, hasher)
+alt OTP invalid
+    ORR -> ORR: incrementAttempts()
+    ORR -> Redis: UPDATE attempts+1
+    VU --> AC: AUTH_ERROR: INVALID_OTP (N remaining)
+end
+
+== Success: Issue Tokens ==
+ORR -> Redis: DELETE otp:{phone}
+VU -> IR: markPhoneVerified() + recordLogin(ip)
+IR -> PostgreSQL: UPDATE
+
+VU -> JP: generateAccessToken(identityId, phone)
+JP -> JP: JWT sign with HMAC-SHA256\n15min expiry
+JP --> VU: accessToken
+
+VU -> JP: generateRefreshToken() -> UUID
+VU -> VU: SHA-256 hash refreshToken
+VU -> RTR: save(RefreshToken)
+RTR -> PostgreSQL: INSERT
+
+VU --> AC: TokenPair(access, refresh, Bearer, 900)
+
+== Reset Rate Limits ==
+AC -> RRL: reset("otp:verify", phone)
+AC --> Client: 200 { accessToken, refreshToken }
+
+@enduml

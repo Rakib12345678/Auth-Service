@@ -1,0 +1,47 @@
+# Build
+target/
+!.mvn/wrapper/maven-wrapper.jar
+*.class
+*.jar
+*.war
+
+# IDE
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+.settings/
+.project
+.classpath
+.factorypath
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Environment
+.env
+.env.local
+.env.production
+
+# Docker
+docker/postgres/data/
+
+# Sensitive
+*.jks
+*.p12
+*.key
+*.pem
+
+# Test
+coverage/
+jacoco.exec
+
+# Temp
+tmp/
+temp/
